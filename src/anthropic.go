@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -95,6 +96,10 @@ type anthropicClient struct {
 	maxTokens     int
 	usage         *usageTracker
 	sleep         func(ctx context.Context, d time.Duration) error
+	// autoToolModels — модели, ответившие 400 на принудительный tool_choice; клиент
+	// общий для всех потоков, поэтому под мьютексом.
+	autoMu         sync.Mutex
+	autoToolModels map[string]bool
 }
 
 func newAnthropicClient(apiKey, model, fallbackModel, prompt string, usage *usageTracker) *anthropicClient {
@@ -149,7 +154,34 @@ type toolDefinition struct {
 
 type toolChoice struct {
 	Type string `json:"type"`
-	Name string `json:"name"`
+	Name string `json:"name,omitempty"`
+}
+
+// Claude Sonnet 5.5, Opus 5.5, Fable/Mythos 5.1–5.2 отвечают 400 на tool_choice "tool"/"any":
+// им шлём "auto", а вызвать инструмент велит системный промпт («Call the … tool exactly once»).
+var noForcedToolModels = []string{"claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2"}
+
+func (c *anthropicClient) toolChoice(model string) toolChoice {
+	c.autoMu.Lock()
+	auto := c.autoToolModels[model]
+	c.autoMu.Unlock()
+	for _, m := range noForcedToolModels {
+		if strings.HasPrefix(model, m) {
+			auto = true
+		}
+	}
+	if auto {
+		return toolChoice{Type: "auto"}
+	}
+	return toolChoice{Type: "tool", Name: translationToolName}
+}
+
+// forcedToolRejected — 400 «tool_choice: type "tool" and "any" are not supported for this model»
+// от модели, которой ещё нет в noForcedToolModels.
+func forcedToolRejected(err error) bool {
+	var apiErr *apiError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest &&
+		strings.Contains(apiErr.Message, "tool_choice") && strings.Contains(apiErr.Message, "not supported")
 }
 
 type apiUsage struct {
@@ -359,7 +391,7 @@ func (c *anthropicClient) translateOnce(ctx context.Context, req translateReques
 			System:     system,
 			Messages:   []messageParam{{Role: "user", Content: userPrompt}},
 			Tools:      tools,
-			ToolChoice: toolChoice{Type: "tool", Name: translationToolName},
+			ToolChoice: c.toolChoice(model),
 		})
 		if err != nil {
 			return nil, err
@@ -373,6 +405,17 @@ func (c *anthropicClient) translateOnce(ctx context.Context, req translateReques
 			}
 			var apiErr *apiError
 			if errors.As(err, &apiErr) {
+				if forcedToolRejected(err) && c.toolChoice(model).Type != "auto" {
+					c.autoMu.Lock()
+					if c.autoToolModels == nil {
+						c.autoToolModels = map[string]bool{}
+					}
+					c.autoToolModels[model] = true
+					c.autoMu.Unlock()
+					logOf(ctx).Warn("⚙️ Модель не принимает принудительный вызов инструмента, повторяю с tool_choice=auto", "model", model)
+					lastErr = err
+					continue
+				}
 				if !apiErr.retryable() {
 					return nil, err // 400/401/403/404: повтор не поможет
 				}

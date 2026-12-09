@@ -294,3 +294,67 @@ func TestParseRetryAfter(t *testing.T) {
 		t.Fatalf("got %v", d)
 	}
 }
+
+// Фейковый API ведёт себя как настоящий: модели из rejecting отвечают 400 на
+// принудительный tool_choice.
+func forcedToolServer(t *testing.T, rejecting map[string]bool, handle func(req messagesRequest, w http.ResponseWriter)) (*httptest.Server, *[]string) {
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := decodeReq(t, r)
+		mu.Lock()
+		seen = append(seen, req.Model+":"+req.ToolChoice.Type)
+		mu.Unlock()
+		if rejecting[req.Model] && (req.ToolChoice.Type == "tool" || req.ToolChoice.Type == "any") {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"tool_choice: type \"tool\" and \"any\" are not supported for this model."}}`)
+			return
+		}
+		handle(req, w)
+	}))
+	return srv, &seen
+}
+
+// Прогон 2026-12-09: Haiku дважды разбил абзац, запасная Sonnet 5.5 получила
+// tool_choice "tool" и 400 уронил весь проект.
+func TestFallbackSonnetGetsAutoToolChoice(t *testing.T) {
+	srv, seen := forcedToolServer(t, map[string]bool{"claude-sonnet-5-5": true}, func(req messagesRequest, w http.ResponseWriter) {
+		if req.Model == "claude-haiku-5-5" {
+			fmt.Fprint(w, toolResponse("tool_use", res{"1", "Russian", "Привет.\n\nКак дела?"}))
+			return
+		}
+		fmt.Fprint(w, toolResponse("tool_use", res{"1", "Russian", "Привет. Как дела?"}))
+	})
+	defer srv.Close()
+
+	items := []TranslationItem{cell("1", "Hi. How are you?", "Russian")}
+	out, err := testClient(srv.URL, nil).Translate(context.Background(), translateRequest{Items: items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out[0].Translation != "Привет. Как дела?" {
+		t.Fatalf("translation %q", out[0].Translation)
+	}
+	if got := strings.Join(*seen, ","); got != "claude-haiku-5-5:tool,claude-haiku-5-5:tool,claude-sonnet-5-5:auto" {
+		t.Fatalf("requests: %s", got)
+	}
+}
+
+func TestUnknownModelRejectingForcedToolRetriesWithAuto(t *testing.T) {
+	srv, seen := forcedToolServer(t, map[string]bool{"claude-haiku-9": true}, func(req messagesRequest, w http.ResponseWriter) {
+		fmt.Fprint(w, toolResponse("tool_use", res{"1", "Polish", "Cześć"}))
+	})
+	defer srv.Close()
+
+	c := testClient(srv.URL, nil)
+	c.model = "claude-haiku-9"
+	items := []TranslationItem{cell("1", "Hi", "Polish")}
+	for range 2 { // второй запрос сразу идёт с auto
+		if _, err := c.Translate(context.Background(), translateRequest{Items: items}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Join(*seen, ","); got != "claude-haiku-9:tool,claude-haiku-9:auto,claude-haiku-9:auto" {
+		t.Fatalf("requests: %s", got)
+	}
+}

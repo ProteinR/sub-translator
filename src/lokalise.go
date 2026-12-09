@@ -434,13 +434,18 @@ func scrollAndCollect(ctx context.Context, tab *browserTab, config Config, filen
 // возвращается наверх. Возвращает число просмотренных строк.
 func walkRows(ctx context.Context, tab *browserTab, config Config, fn func(scannedRow) (bool, error)) (int, error) {
 	seen := make(map[string]bool)
+	// Пустые шаги считаются только у низа страницы: в середине высокие строки
+	// (длинные монологи) дают по 5+ шагов по 800 px без новых строк, и прежний
+	// счётчик обрывал сбор на полпути (прогон 2026-12-09: 4800 из 9289 px).
+	// У низа ждём подгрузку следующих строк maxNoNewRetries шагов.
 	noNewElementsCount := 0
-	const maxNoNewRetries = 5
+	const maxNoNewRetries = 3
+	const maxSteps = 5000 // страховка от бесконечной ленты
 
 	if err := tab.call(ctx, "top", nil, nil); err != nil {
 		return 0, err
 	}
-	for noNewElementsCount < maxNoNewRetries {
+	for step := 0; noNewElementsCount < maxNoNewRetries && step < maxSteps; step++ {
 		if err := ctx.Err(); err != nil {
 			return len(seen), err
 		}
@@ -469,14 +474,12 @@ func walkRows(ctx context.Context, tab *browserTab, config Config, fn func(scann
 			return len(seen), err
 		}
 		logOf(ctx).Debug("шаг прокрутки", "visible", len(rows), "new", newAddedThisStep, "top", int(sr.Top), "max", int(sr.Max), "moved", sr.Moved, "idle", noNewElementsCount)
-		if newAddedThisStep > 0 {
+		atBottom := !sr.Moved || sr.Top >= sr.Max-2
+		switch {
+		case newAddedThisStep > 0 || !atBottom:
 			noNewElementsCount = 0
-		} else {
+		default:
 			noNewElementsCount++
-		}
-		if !sr.Moved && newAddedThisStep == 0 {
-			// Дошли до конца: ждём один раз подгрузку и выходим быстрее, чем через 5 шагов.
-			noNewElementsCount += 2
 		}
 		if err := sleepCtx(ctx, config.ScrollDelay); err != nil {
 			return len(seen), err

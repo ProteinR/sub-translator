@@ -15,6 +15,9 @@ type fakePage struct {
 	pos   int
 	lose  map[string]int
 	fills int
+	// tall > 0: строки высокие — окно сдвигается на строку только каждые tall
+	// прокруток, хотя страница при каждой прокрутке сдвигается (moved=true).
+	tall, sub int
 }
 
 const fakeWindow = 3 // сколько строк «видно» за раз
@@ -25,13 +28,24 @@ func (f *fakePage) eval(_ context.Context, _ int, body, argsJSON string) (string
 	op = op[:strings.Index(op, `"`)]
 	switch op {
 	case "top":
-		f.pos = 0
+		f.pos, f.sub = 0, 0
 		return "true", nil
 	case "scan":
 		end := min(f.pos+fakeWindow, len(f.rows))
 		data, _ := json.Marshal(f.rows[f.pos:end])
 		return string(data), nil
 	case "scroll":
+		if f.tall > 0 {
+			last := max(len(f.rows)-fakeWindow, 0)
+			if f.pos >= last {
+				return fmt.Sprintf(`{"top":%d,"moved":false,"max":%d}`, f.pos*f.tall*100, last*f.tall*100), nil
+			}
+			f.sub++
+			if f.sub == f.tall {
+				f.pos, f.sub = f.pos+1, 0
+			}
+			return fmt.Sprintf(`{"top":%d,"moved":true,"max":%d}`, (f.pos*f.tall+f.sub)*100, last*f.tall*100), nil
+		}
 		old := f.pos
 		f.pos = min(f.pos+2, max(len(f.rows)-fakeWindow, 0))
 		return fmt.Sprintf(`{"top":%d,"moved":%v,"max":%d}`, f.pos, f.pos != old, len(f.rows)), nil
@@ -157,5 +171,20 @@ func TestVerifySkipsPrefilledCells(t *testing.T) {
 	}
 	if page.rows[1].Targets[0].Value != "Человек уже перевёл" {
 		t.Error("prefilled cell overwritten")
+	}
+}
+
+// Прогон 2026-12-09: высокие строки — 5 прокруток без новых строк, а страница ещё
+// листается; сбор обрывался на середине.
+func TestWalkRowsReachesBottomThroughTallRows(t *testing.T) {
+	page, _ := fakeProject(10)
+	page.tall = 7
+	tab := &browserTab{id: 1, eng: page}
+	seen, err := walkRows(context.Background(), tab, Config{}, func(scannedRow) (bool, error) { return false, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen != 10 {
+		t.Fatalf("seen %d rows, want 10", seen)
 	}
 }
