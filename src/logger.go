@@ -105,10 +105,12 @@ func (b *SSEBroker) BroadcastControl(msg string) {
 // ============================================================
 
 type CustomHandler struct {
-	ui    io.Writer // панель и stdout: Info и выше
-	file  io.Writer // файл журнала: всё, включая Debug; nil — файла нет
-	attrs []slog.Attr
-	mu    *sync.Mutex
+	ui   io.Writer // панель и stdout: Info и выше
+	file io.Writer // файл журнала: всё, включая Debug; nil — файла нет
+	// remote — журнал на сервер (remotelog.go): всё, включая Debug; nil — не отправляем.
+	remote *remoteLog
+	attrs  []slog.Attr
+	mu     *sync.Mutex
 }
 
 // tabKey — атрибут логгера потока: выводится префиксом «[N]», чтобы строки
@@ -116,7 +118,7 @@ type CustomHandler struct {
 const tabKey = "tab"
 
 func (h *CustomHandler) Enabled(_ context.Context, level slog.Level) bool {
-	if h.file != nil {
+	if h.file != nil || h.remote != nil {
 		return level >= slog.LevelDebug
 	}
 	return level >= slog.LevelInfo
@@ -141,6 +143,9 @@ func (h *CustomHandler) Handle(_ context.Context, r slog.Record) error {
 	}
 	r.Attrs(write)
 	line := secrets.Redact(prefix.String() + r.Message + rest.String() + "\n")
+	if h.remote != nil {
+		h.remote.Add(r.Level, r.Time, r.Message, attrMap(h.attrs, r))
+	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -176,7 +181,8 @@ func setupLogger(broker *SSEBroker) *os.File {
 	dir := filepath.Join(logsDir, now.Format("2006-01-02"))
 	_ = os.MkdirAll(dir, 0o755)
 
-	h := &CustomHandler{ui: io.MultiWriter(os.Stdout, broker), mu: &sync.Mutex{}}
+	h := &CustomHandler{ui: io.MultiWriter(os.Stdout, broker), mu: &sync.Mutex{}, remote: remote}
+	go remote.Run(context.Background())
 	file, err := os.OpenFile(filepath.Join(dir, now.Format("15-04-05")+".log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err == nil {
 		h.file = file

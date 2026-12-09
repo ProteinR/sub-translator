@@ -47,7 +47,17 @@ func main() {
 		port = defaultPort
 	}
 
-	a := newApp(newConfigStore(filepath.Join("data", "config.json")), broker, port)
+	store := newConfigStore(filepath.Join("data", "config.json"))
+	store.onSave = func(cfg FileConfig) {
+		secrets.Set(cfg.AnthropicAPIKey, cfg.TgBotToken, cfg.LogsCode)
+		remote.SetCode(cfg.LogsCode)
+	}
+	if cfg, err := store.Load(); err == nil {
+		store.onSave(cfg)
+	} else {
+		remote.SetCode("")
+	}
+	a := newApp(store, broker, port)
 
 	// Слушаем только loopback: ключи и управление не должны торчать в локальную сеть.
 	addr := net.JoinHostPort("127.0.0.1", port)

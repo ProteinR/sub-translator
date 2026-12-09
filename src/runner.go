@@ -43,7 +43,7 @@ func (a *app) runTranslation(parent context.Context) {
 		return
 	}
 	config := toInternalConfig(fileCfg)
-	secrets.Set(config.APIKey, config.TgBotToken)
+	secrets.Set(config.APIKey, config.TgBotToken, config.LogsCode)
 
 	if config.APIKey == "" {
 		slog.Error("❌ Не задан Anthropic API key (поле в настройках или переменная ANTHROPIC_API_KEY)")

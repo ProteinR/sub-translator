@@ -30,6 +30,13 @@ Kristina's Lokalise translation orders. UI and logs are in Russian.
   snapshots for the last hours (keys masked, scripts stripped) and sends them to the Telegram chat
   from the settings, or saves to Downloads.
 
+- Server journal (`remotelog.go`, since 3.7.0): with an access code in the settings (`logsCode`,
+  issued in Hub → Приложения → Loka Translator) every log line, Debug included, goes to the
+  owner's apps service (`https://dist.memruk.dev/v2/loka-translator/logs`, server
+  `~/development/services/amzn-tester-dist`, kept 3 days). Queue in `data/logs/outbox.jsonl`,
+  batches of ≤ 200 every ≥ 11 s, secrets cut out before sending; 401 = code revoked.
+  `LOKA_LOGS_URL` points it at a local server. Read a run there before asking for an archive.
+
 ## Working on it
 - Tests: `cd src && go vet ./... && go test ./...`.
 - Run: `src/build-app.sh <dir>` and open the app. `LOKA_DEBUG=1` adds `POST /api/debug/eval`

@@ -63,6 +63,8 @@ type FileConfig struct {
 	RowNextDelay      int      `json:"rowNextDelay"`
 	Projects          []string `json:"projects"`
 	OverwriteFilled   bool     `json:"overwriteFilled"`
+	// LogsCode — код доступа к серверу журналов (dist.memruk.dev, приложение loka-translator).
+	LogsCode string `json:"logsCode"`
 }
 
 // Config — рабочий снимок настроек на время одного прогона.
@@ -74,6 +76,7 @@ type Config struct {
 	MaxConcurrency  int
 	Prompt          string
 	TgBotToken      string
+	LogsCode        string
 	ChatId          string
 	ScrollDelay     time.Duration
 	EditorLoadDelay time.Duration
@@ -99,6 +102,7 @@ func defaultConfig() FileConfig {
 
 func normalizeConfig(cfg *FileConfig) {
 	cfg.AnthropicAPIKey = strings.TrimSpace(cfg.AnthropicAPIKey)
+	cfg.LogsCode = strings.TrimSpace(cfg.LogsCode)
 	cfg.Model = strings.TrimSpace(cfg.Model)
 	if !isClaudeModel(cfg.Model) {
 		cfg.Model = defaultModel
@@ -158,6 +162,7 @@ func toInternalConfig(fc FileConfig) Config {
 		Prompt:          fc.TranslationPrompt,
 		TgBotToken:      strings.TrimSpace(fc.TgBotToken),
 		ChatId:          strings.TrimSpace(fc.ChatId),
+		LogsCode:        fc.LogsCode,
 		ScrollDelay:     ms(fc.ScrollDelay),
 		EditorLoadDelay: ms(fc.EditorLoadDelay),
 		BeforeSaveDelay: ms(fc.BeforeSaveDelay),
@@ -172,6 +177,8 @@ func toInternalConfig(fc FileConfig) Config {
 type configStore struct {
 	mu   sync.Mutex
 	path string
+	// onSave — после каждой записи (код журнала уходит в remote).
+	onSave func(FileConfig)
 }
 
 func newConfigStore(path string) *configStore {
@@ -219,7 +226,13 @@ func (s *configStore) saveLocked(cfg FileConfig) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(s.path, data, 0o600)
+	if err := writeFileAtomic(s.path, data, 0o600); err != nil {
+		return err
+	}
+	if s.onSave != nil {
+		s.onSave(cfg)
+	}
+	return nil
 }
 
 // Update читает, меняет и пишет конфиг под одной блокировкой.

@@ -137,6 +137,7 @@ func (a *app) archiveInfo(cfg FileConfig, opts logArchiveOptions, now time.Time)
 	}
 	cfg.AnthropicAPIKey = mask(cfg.AnthropicAPIKey)
 	cfg.TgBotToken = mask(cfg.TgBotToken)
+	cfg.LogsCode = mask(cfg.LogsCode)
 	if data, err := json.MarshalIndent(cfg, "", "  "); err == nil {
 		fmt.Fprintf(&sb, "\nНастройки:\n%s\n", data)
 	}
